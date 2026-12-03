@@ -10,7 +10,7 @@ import insightface
 from insightface.app import FaceAnalysis
 from insightface.utils import face_align
 
-# Cap CPU threads so smartivr-uat UAT workloads remain responsive
+# Cap CPU threads so workloads remain responsive
 os.environ.setdefault("OMP_NUM_THREADS", "4")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
 
@@ -23,8 +23,17 @@ class FaceSwapEngine:
     ):
         if not os.path.exists(swapper_path):
             raise FileNotFoundError(f"Swapper model not found: {swapper_path}")
+        # Full pack (detection+recognition) only for the one-time source image.
         self.app = FaceAnalysis(name="buffalo_l", providers=["CPUExecutionProvider"])
         self.app.prepare(ctx_id=-1, det_size=(640, 640))
+        # Per-frame target detection only needs boxes + 5 keypoints; skipping the
+        # landmark/genderage/recognition models saves most of the analysis time.
+        self.det_app = FaceAnalysis(
+            name="buffalo_l",
+            allowed_modules=["detection"],
+            providers=["CPUExecutionProvider"],
+        )
+        self.det_app.prepare(ctx_id=-1, det_size=(640, 640))
 
         self.swapper = insightface.model_zoo.get_model(
             swapper_path,
@@ -119,7 +128,7 @@ class FaceSwapEngine:
         use_restorer: bool = True,
         swap_all_faces: bool = False,
     ) -> np.ndarray:
-        target_faces = self.app.get(frame)
+        target_faces = self.det_app.get(frame)
         if not target_faces:
             return frame
 
@@ -140,13 +149,27 @@ class FaceSwapEngine:
                 swapped_128 = self._restore_crop(swapped_128)
 
             IM = cv2.invertAffineTransform(M)
-            warped_swap = cv2.warpAffine(swapped_128, IM, (w, h), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE)
-            warped_mask = cv2.warpAffine(raw_mask, IM, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+            # Work only on the face ROI instead of the whole frame.
+            corners = np.array([[0, 0, 1], [128, 0, 1], [0, 128, 1], [128, 128, 1]], dtype=np.float32) @ IM.T
+            x0 = max(0, int(np.floor(corners[:, 0].min())) - 2)
+            y0 = max(0, int(np.floor(corners[:, 1].min())) - 2)
+            x1 = min(w, int(np.ceil(corners[:, 0].max())) + 2)
+            y1 = min(h, int(np.ceil(corners[:, 1].max())) + 2)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            rw, rh = x1 - x0, y1 - y0
+            IM_roi = IM.copy()
+            IM_roi[0, 2] -= x0
+            IM_roi[1, 2] -= y0
+
+            roi = out_img[y0:y1, x0:x1]
+            warped_swap = cv2.warpAffine(swapped_128, IM_roi, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            warped_mask = cv2.warpAffine(raw_mask, IM_roi, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
             warped_mask = np.clip(warped_mask, 0.0, 1.0)
 
-            colored_swap = self._match_lab_region(warped_swap, out_img, warped_mask, color_blend)
+            colored_swap = self._match_lab_region(warped_swap, roi, warped_mask, color_blend)
             alpha = warped_mask[..., None]
-            out_img = np.clip(alpha * colored_swap.astype(np.float32) + (1.0 - alpha) * out_img.astype(np.float32), 0, 255).astype(np.uint8)
+            out_img[y0:y1, x0:x1] = np.clip(alpha * colored_swap.astype(np.float32) + (1.0 - alpha) * roi.astype(np.float32), 0, 255).astype(np.uint8)
 
         return out_img
 
@@ -202,7 +225,7 @@ class FaceSwapEngine:
             "-map", "0:v:0",
             "-map", "1:a?",
             "-c:v", "libx264",
-            "-preset", "fast",
+            "-preset", "veryfast",
             "-crf", "20",
             "-pix_fmt", "yuv420p",
             "-c:a", "aac",
