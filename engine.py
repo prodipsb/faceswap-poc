@@ -1,7 +1,6 @@
 import os
 import subprocess
 import tempfile
-import shutil
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -19,9 +18,11 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
 class FaceSwapEngine:
     def __init__(
         self,
-        swapper_path: str = "models/inswapper_128.onnx",
-        restorer_path: str = "models/GFPGANv1.4.onnx",
+        swapper_path: str = os.environ.get("FACESWAP_SWAPPER_PATH", "models/inswapper_128.onnx"),
+        restorer_path: str = os.environ.get("FACESWAP_RESTORER_PATH", "models/GFPGANv1.4.onnx"),
     ):
+        if not os.path.exists(swapper_path):
+            raise FileNotFoundError(f"Swapper model not found: {swapper_path}")
         self.app = FaceAnalysis(name="buffalo_l", providers=["CPUExecutionProvider"])
         self.app.prepare(ctx_id=-1, det_size=(640, 640))
 
@@ -164,6 +165,8 @@ class FaceSwapEngine:
         output_video_path: str,
         progress_cb: Optional[Callable[[int, str], None]] = None,
         max_fps: int = 24,
+        should_cancel: Optional[Callable[[], bool]] = None,
+        max_seconds: int = 0,
         **kwargs,
     ) -> None:
         source_face = self.extract_source_face(source_path)
@@ -179,6 +182,10 @@ class FaceSwapEngine:
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+        if max_seconds and total_frames and total_frames / orig_fps > max_seconds:
+            cap.release()
+            raise ValueError(f"Video is too long (limit {max_seconds}s).")
 
         step = max(1, int(round(orig_fps / max_fps))) if orig_fps > max_fps else 1
         out_fps = orig_fps / step
@@ -204,16 +211,21 @@ class FaceSwapEngine:
             output_video_path,
         ]
 
+        err_log = tempfile.TemporaryFile()
         proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stderr=err_log,  # file, not PIPE: avoids deadlock when ffmpeg is chatty
         )
 
         frame_idx = 0
+        cancelled = False
         try:
             while True:
+                if should_cancel and should_cancel():
+                    cancelled = True
+                    break
                 ret, frame = cap.read()
                 if not ret:
                     break
@@ -229,17 +241,29 @@ class FaceSwapEngine:
                         progress_cb(pct, f"Processing frame {frame_idx + 1}/{total_frames}...")
 
                 frame_idx += 1
+        except BrokenPipeError:
+            pass  # ffmpeg died; its log is reported below
         finally:
             cap.release()
-            if proc.stdin:
-                proc.stdin.close()
-            _, stderr_data = proc.communicate()
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            proc.wait()
+
+        if cancelled:
+            err_log.close()
+            if os.path.exists(output_video_path):
+                os.remove(output_video_path)
+            raise InterruptedError("Cancelled by user.")
 
         if proc.returncode != 0:
-            raise RuntimeError(f"FFmpeg failed: {stderr_data.decode('utf-8', errors='ignore')[-400:]}")
+            err_log.seek(0)
+            tail = err_log.read().decode("utf-8", errors="ignore")[-400:]
+            err_log.close()
+            raise RuntimeError(f"FFmpeg failed: {tail}")
+        err_log.close()
 
         if progress_cb:
             progress_cb(100, "Completed")
-            
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)

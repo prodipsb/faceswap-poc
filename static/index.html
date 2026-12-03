@@ -3,322 +3,354 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FaceSwap Studio — Local AI Media Pipeline</title>
+  <title>FaceSwap Studio — AI Face Swap for Images & Videos</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
-    body { background-color: #0b0f19; color: #e2e8f0; font-family: Inter, system-ui, sans-serif; }
-    .glass { background: rgba(17, 24, 39, 0.78); backdrop-filter: blur(12px); border: 1px solid rgba(148, 163, 184, 0.14); }
-    .drop-active { border-color: #6366f1 !important; background: rgba(99, 102, 241, 0.08) !important; }
+    body { background: radial-gradient(1200px 600px at 80% -10%, rgba(99,102,241,.14), transparent), #0b0f19; color: #e2e8f0; font-family: Inter, system-ui, sans-serif; }
+    .glass { background: rgba(17,24,39,.78); backdrop-filter: blur(12px); border: 1px solid rgba(148,163,184,.14); }
+    .drop-active { border-color: #6366f1 !important; background: rgba(99,102,241,.08) !important; }
     input[type="range"] { accent-color: #6366f1; }
+    .spin { animation: spin 1s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }
+    .toast { animation: fade .25s ease-out; } @keyframes fade { from { opacity: 0; transform: translateY(8px); } }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
+  <script>
+    // Integration point. Laravel's Blade version injects these; standalone uses same-origin.
+    window.FACESWAP_CONFIG = window.FACESWAP_CONFIG || { apiBase: "", headers: {} };
+  </script>
 
-  <!-- Top Navbar -->
   <header class="border-b border-slate-800/80 bg-slate-950/70 sticky top-0 z-20 backdrop-blur">
-    <div class="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
       <div class="flex items-center gap-3">
-        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center font-bold text-white shadow-lg shadow-indigo-500/20">
-          FS
-        </div>
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center font-bold text-white shadow-lg shadow-indigo-500/20">FS</div>
         <div>
           <h1 class="font-semibold text-slate-100 tracking-tight leading-none">FaceSwap Studio</h1>
-          <p class="text-xs text-slate-400 mt-1">Zero-Cost Local ONNX Video & Image Pipeline</p>
+          <p class="text-xs text-slate-400 mt-1 hidden sm:block">AI face swap for images &amp; videos</p>
         </div>
       </div>
-
-      <div class="flex items-center gap-3 text-xs">
-        <span id="badge-provider" class="px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
-          CPU Runtime
-        </span>
-        <span id="badge-restorer" class="px-2.5 py-1 rounded-full bg-slate-800 text-slate-400 border border-slate-700">
-          Checking GFPGAN...
-        </span>
+      <div class="flex items-center gap-2 text-xs">
+        <span id="badge-api" class="px-2.5 py-1 rounded-full bg-slate-800 text-slate-400 border border-slate-700">Connecting…</span>
+        <span id="badge-restorer" class="px-2.5 py-1 rounded-full bg-slate-800 text-slate-400 border border-slate-700 hidden sm:inline">Enhancer…</span>
       </div>
     </div>
   </header>
 
-  <!-- Main Workspace -->
-  <main class="max-w-7xl w-full mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1">
-
-    <!-- Left Column: Inputs & Controls -->
+  <main class="max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1">
     <section class="lg:col-span-5 flex flex-col gap-6">
-
-      <!-- Upload Cards -->
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-4">
-        <!-- Source Face -->
-        <div id="drop-source" class="glass rounded-2xl p-4 border-2 border-dashed border-slate-700/80 hover:border-indigo-500/60 transition cursor-pointer relative">
-          <input id="input-source" type="file" accept="image/*" class="hidden" />
+        <div id="drop-source" tabindex="0" role="button" aria-label="Choose source face image"
+             class="glass rounded-2xl p-4 border-2 border-dashed border-slate-700/80 hover:border-indigo-500/60 focus:border-indigo-500 outline-none transition cursor-pointer">
+          <input id="input-source" type="file" accept="image/jpeg,image/png,image/webp,image/bmp" class="hidden" />
           <div class="flex items-center justify-between mb-2">
-            <span class="text-xs font-semibold uppercase tracking-wider text-indigo-400">1. Source Identity (Image)</span>
+            <span class="text-xs font-semibold uppercase tracking-wider text-indigo-400">1. Source face (image)</span>
             <span id="source-name" class="text-xs text-slate-400 truncate max-w-[140px]">No file</span>
           </div>
-          <div id="preview-source-wrap" class="h-44 rounded-xl bg-slate-900/90 flex flex-col items-center justify-center overflow-hidden border border-slate-800">
+          <div class="h-44 rounded-xl bg-slate-900/90 flex items-center justify-center overflow-hidden border border-slate-800">
             <img id="preview-source" class="hidden w-full h-full object-contain" alt="Source preview" />
             <div id="placeholder-source" class="text-center px-4">
-              <p class="text-sm font-medium text-slate-300">Drop face photo or click to browse</p>
-              <p class="text-xs text-slate-500 mt-1">Clear front-facing JPG / PNG works best</p>
+              <p class="text-sm font-medium text-slate-300">Drop a face photo or click to browse</p>
+              <p class="text-xs text-slate-500 mt-1">Clear, front-facing JPG / PNG / WebP works best</p>
             </div>
           </div>
         </div>
 
-        <!-- Target Media -->
-        <div id="drop-target" class="glass rounded-2xl p-4 border-2 border-dashed border-slate-700/80 hover:border-indigo-500/60 transition cursor-pointer relative">
-          <input id="input-target" type="file" accept="image/*,video/mp4,video/quicktime,video/webm,video/x-matroska" class="hidden" />
+        <div id="drop-target" tabindex="0" role="button" aria-label="Choose target image or video"
+             class="glass rounded-2xl p-4 border-2 border-dashed border-slate-700/80 hover:border-purple-500/60 focus:border-purple-500 outline-none transition cursor-pointer">
+          <input id="input-target" type="file" accept="image/jpeg,image/png,image/webp,image/bmp,video/mp4,video/quicktime,video/webm,video/x-matroska,video/x-msvideo" class="hidden" />
           <div class="flex items-center justify-between mb-2">
-            <span class="text-xs font-semibold uppercase tracking-wider text-purple-400">2. Target Video or Image</span>
+            <span class="text-xs font-semibold uppercase tracking-wider text-purple-400">2. Target (video or image)</span>
             <span id="target-name" class="text-xs text-slate-400 truncate max-w-[140px]">No file</span>
           </div>
-          <div id="preview-target-wrap" class="h-44 rounded-xl bg-slate-900/90 flex flex-col items-center justify-center overflow-hidden border border-slate-800">
-            <img id="preview-target-img" class="hidden w-full h-full object-contain" alt="Target image preview" />
+          <div class="h-44 rounded-xl bg-slate-900/90 flex items-center justify-center overflow-hidden border border-slate-800">
+            <img id="preview-target-img" class="hidden w-full h-full object-contain" alt="Target preview" />
             <video id="preview-target-vid" class="hidden w-full h-full object-contain" controls muted></video>
             <div id="placeholder-target" class="text-center px-4">
               <p class="text-sm font-medium text-slate-300">Drop target video or image</p>
-              <p class="text-xs text-slate-500 mt-1">Supports MP4, MOV, WebM, JPG, PNG</p>
+              <p id="limits-hint" class="text-xs text-slate-500 mt-1">MP4, MOV, WebM, JPG, PNG</p>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Studio Parameters -->
       <div class="glass rounded-2xl p-5 flex flex-col gap-4">
-        <h2 class="text-sm font-semibold text-slate-200">Blending & Quality Controls</h2>
-
+        <h2 class="text-sm font-semibold text-slate-200">Blending &amp; quality</h2>
         <div>
-          <div class="flex justify-between text-xs mb-1">
-            <span class="text-slate-400">Skin Color Match</span>
-            <span id="val-color" class="text-slate-200 font-mono">0.55</span>
-          </div>
+          <div class="flex justify-between text-xs mb-1"><label for="ctrl-color" class="text-slate-400">Skin colour match</label><span id="val-color" class="text-slate-200 font-mono">0.55</span></div>
           <input id="ctrl-color" type="range" min="0" max="1" step="0.05" value="0.55" class="w-full" />
         </div>
-
         <div>
-          <div class="flex justify-between text-xs mb-1">
-            <span class="text-slate-400">Jawline Feather Taper</span>
-            <span id="val-jaw" class="text-slate-200 font-mono">0.65</span>
-          </div>
+          <div class="flex justify-between text-xs mb-1"><label for="ctrl-jaw" class="text-slate-400">Jawline feather</label><span id="val-jaw" class="text-slate-200 font-mono">0.65</span></div>
           <input id="ctrl-jaw" type="range" min="0" max="1" step="0.05" value="0.65" class="w-full" />
         </div>
-
         <div id="fps-control-wrap" class="hidden">
-          <div class="flex justify-between text-xs mb-1">
-            <span class="text-slate-400">Target Video FPS Cap (CPU Speed vs Smoothness)</span>
-            <span id="val-fps" class="text-slate-200 font-mono">24 fps</span>
-          </div>
+          <div class="flex justify-between text-xs mb-1"><label for="ctrl-fps" class="text-slate-400">Video FPS cap (speed vs smoothness)</label><span id="val-fps" class="text-slate-200 font-mono">24 fps</span></div>
           <input id="ctrl-fps" type="range" min="10" max="30" step="2" value="24" class="w-full" />
         </div>
-
         <div class="grid grid-cols-2 gap-3 pt-1">
           <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 cursor-pointer text-xs">
-            <input id="ctrl-restorer" type="checkbox" checked class="rounded accent-indigo-500" />
-            <span>GFPGAN Enhance</span>
+            <input id="ctrl-restorer" type="checkbox" checked class="rounded accent-indigo-500" /><span>Face enhance (GFPGAN)</span>
           </label>
           <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 cursor-pointer text-xs">
-            <input id="ctrl-all-faces" type="checkbox" class="rounded accent-indigo-500" />
-            <span>Swap All Faces</span>
+            <input id="ctrl-all-faces" type="checkbox" class="rounded accent-indigo-500" /><span>Swap all faces</span>
           </label>
         </div>
-
-        <button id="btn-run" disabled
-          class="w-full py-3 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 disabled:opacity-40 disabled:cursor-not-allowed transition shadow-lg shadow-indigo-600/20">
-          Start Face Swap
-        </button>
+        <div class="flex gap-2">
+          <button id="btn-run" disabled class="flex-1 py-3 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 disabled:opacity-40 disabled:cursor-not-allowed transition shadow-lg shadow-indigo-600/20">Start face swap</button>
+          <button id="btn-cancel" class="hidden px-4 rounded-xl text-sm font-medium bg-slate-800 hover:bg-rose-900/60 text-slate-200 border border-slate-700 transition">Cancel</button>
+        </div>
+        <p class="text-[11px] leading-relaxed text-slate-500">Only use photos and videos of people who have given you consent. Output may be subject to local deepfake and privacy laws.</p>
       </div>
     </section>
 
-    <!-- Right Column: Output Studio Viewport -->
     <section class="lg:col-span-7 glass rounded-2xl p-6 flex flex-col justify-between min-h-[540px]">
-      <div class="flex items-center justify-between border-b border-slate-800 pb-4">
-        <div>
-          <h2 class="text-base font-semibold text-slate-100">Output Preview</h2>
-          <p id="status-text" class="text-xs text-slate-400 mt-0.5">Upload a source face and target media to begin</p>
+      <div class="flex items-center justify-between gap-3 border-b border-slate-800 pb-4">
+        <div class="min-w-0">
+          <h2 class="text-base font-semibold text-slate-100">Output preview</h2>
+          <p id="status-text" class="text-xs text-slate-400 mt-0.5 truncate" aria-live="polite">Upload a source face and target media to begin</p>
         </div>
-        <div class="flex items-center gap-2">
-          <button id="btn-cleanup" class="hidden px-3 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-rose-950/70 text-slate-300 hover:text-rose-300 border border-slate-700 transition">
-            Clear Server Files
-          </button>
-          <a id="btn-download" href="#" download class="hidden px-4 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition">
-            Download Result
-          </a>
+        <div class="flex items-center gap-2 shrink-0">
+          <button id="btn-cleanup" class="hidden px-3 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-rose-950/70 text-slate-300 hover:text-rose-300 border border-slate-700 transition">Delete from server</button>
+          <a id="btn-download" href="#" class="hidden px-4 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition">Download</a>
         </div>
       </div>
 
-      <!-- Viewport Center -->
       <div class="flex-1 flex flex-col items-center justify-center my-6 rounded-xl bg-slate-950/90 border border-slate-800/90 overflow-hidden relative p-4">
         <div id="empty-state" class="text-center max-w-sm">
-          <div class="w-12 h-12 rounded-2xl bg-slate-900 border border-slate-800 mx-auto mb-3 flex items-center justify-center text-slate-500 text-lg">
-            ✦
-          </div>
+          <div class="w-12 h-12 rounded-2xl bg-slate-900 border border-slate-800 mx-auto mb-3 flex items-center justify-center text-slate-500 text-lg">✦</div>
           <p class="text-sm font-medium text-slate-300">Rendered output will appear here</p>
-          <p class="text-xs text-slate-500 mt-1">Original video audio is preserved automatically via FFmpeg</p>
+          <p class="text-xs text-slate-500 mt-1">Original video audio is preserved automatically</p>
         </div>
-
+        <div id="busy-state" class="hidden text-center">
+          <div class="w-10 h-10 mx-auto mb-3 rounded-full border-2 border-slate-700 border-t-indigo-500 spin"></div>
+          <p id="busy-text" class="text-sm text-slate-300">Working…</p>
+        </div>
         <img id="result-img" class="hidden max-h-[440px] w-auto object-contain rounded-lg" alt="Swapped result" />
-        <video id="result-vid" class="hidden max-h-[440px] w-full rounded-lg" controls></video>
+        <video id="result-vid" class="hidden max-h-[440px] w-full rounded-lg" controls playsinline></video>
       </div>
 
-      <!-- Progress Bar -->
       <div>
         <div class="flex justify-between text-xs text-slate-400 mb-1.5">
-          <span id="progress-label">Idle</span>
-          <span id="progress-pct" class="font-mono">0%</span>
+          <span id="progress-label">Idle</span><span id="progress-pct" class="font-mono">0%</span>
         </div>
-        <div class="w-full h-2 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
-          <div id="progress-bar" class="h-full bg-gradient-to-r from-indigo-500 to-purple-500 transition-all duration-300" style="width: 0%"></div>
+        <div class="w-full h-2 rounded-full bg-slate-900 overflow-hidden border border-slate-800" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+          <div id="progress-bar" class="h-full bg-gradient-to-r from-indigo-500 to-purple-500 transition-all duration-300" style="width:0%"></div>
         </div>
       </div>
     </section>
   </main>
 
+  <div id="toasts" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2"></div>
+
   <script>
-    let sourceFile = null;
-    let targetFile = null;
-    let currentJobId = null;
-    let pollTimer = null;
+    (() => {
+      const CFG = window.FACESWAP_CONFIG;
+      const API = (CFG.apiBase || "").replace(/\/+$/, "") + "/api/v1";
+      const $ = (id) => document.getElementById(id);
+      const IMG_EXT = ["jpg", "jpeg", "png", "webp", "bmp"];
+      const VID_EXT = ["mp4", "mov", "avi", "mkv", "webm"];
+      const ext = (f) => (f.name.split(".").pop() || "").toLowerCase();
 
-    const $ = (id) => document.getElementById(id);
+      let sourceFile = null, targetFile = null, jobId = null, timer = null, objectUrl = null;
+      let limits = { max_image_mb: 15, max_video_mb: 200, max_video_seconds: 120 };
 
-    // Load server capabilities
-    fetch("/api/capabilities").then(r => r.json()).then(data => {
-      $("badge-provider").textContent = data.execution_provider;
-      if (data.restorer_available) {
-        $("badge-restorer").textContent = "GFPGAN Ready";
-        $("badge-restorer").className = "px-2.5 py-1 rounded-full bg-emerald-950/80 text-emerald-300 border border-emerald-800";
-      } else {
-        $("badge-restorer").textContent = "GFPGAN Not Found";
-        $("ctrl-restorer").checked = false;
-        $("ctrl-restorer").disabled = true;
-      }
-    });
-
-    // Slider bindings
-    $("ctrl-color").oninput = (e) => $("val-color").textContent = parseFloat(e.target.value).toFixed(2);
-    $("ctrl-jaw").oninput = (e) => $("val-jaw").textContent = parseFloat(e.target.value).toFixed(2);
-    $("ctrl-fps").oninput = (e) => $("val-fps").textContent = `${e.target.value} fps`;
-
-    function updateRunButton() {
-      $("btn-run").disabled = !(sourceFile && targetFile);
-    }
-
-    function bindDropzone(dropId, inputId, onFile) {
-      const zone = $(dropId);
-      const input = $(inputId);
-      zone.onclick = () => input.click();
-      input.onchange = (e) => { if (e.target.files[0]) onFile(e.target.files[0]); };
-      zone.ondragover = (e) => { e.preventDefault(); zone.classList.add("drop-active"); };
-      zone.ondragleave = () => zone.classList.remove("drop-active");
-      zone.ondrop = (e) => {
-        e.preventDefault();
-        zone.classList.remove("drop-active");
-        if (e.dataTransfer.files[0]) onFile(e.dataTransfer.files[0]);
-      };
-    }
-
-    bindDropzone("drop-source", "input-source", (file) => {
-      sourceFile = file;
-      $("source-name").textContent = file.name;
-      $("placeholder-source").classList.add("hidden");
-      $("preview-source").src = URL.createObjectURL(file);
-      $("preview-source").classList.remove("hidden");
-      updateRunButton();
-    });
-
-    bindDropzone("drop-target", "input-target", (file) => {
-      targetFile = file;
-      $("target-name").textContent = file.name;
-      $("placeholder-target").classList.add("hidden");
-      const url = URL.createObjectURL(file);
-      const isVideo = file.type.startsWith("video/");
-
-      $("fps-control-wrap").classList.toggle("hidden", !isVideo);
-      if (isVideo) {
-        $("preview-target-img").classList.add("hidden");
-        $("preview-target-vid").src = url;
-        $("preview-target-vid").classList.remove("hidden");
-      } else {
-        $("preview-target-vid").classList.add("hidden");
-        $("preview-target-img").src = url;
-        $("preview-target-img").classList.remove("hidden");
-      }
-      updateRunButton();
-    });
-
-    $("btn-run").onclick = async () => {
-      if (!sourceFile || !targetFile) return;
-
-      $("btn-run").disabled = true;
-      $("btn-download").classList.add("hidden");
-      $("btn-cleanup").classList.add("hidden");
-      $("result-img").classList.add("hidden");
-      $("result-vid").classList.add("hidden");
-      $("empty-state").classList.remove("hidden");
-      $("progress-bar").style.width = "3%";
-      $("progress-pct").textContent = "3%";
-      $("progress-label").textContent = "Uploading media...";
-      $("status-text").textContent = "Uploading files to server...";
-
-      const form = new FormData();
-      form.append("source_file", sourceFile);
-      form.append("target_file", targetFile);
-      form.append("color_blend", $("ctrl-color").value);
-      form.append("jaw_taper", $("ctrl-jaw").value);
-      form.append("use_restorer", $("ctrl-restorer").checked);
-      form.append("swap_all_faces", $("ctrl-all-faces").checked);
-      form.append("max_fps", $("ctrl-fps").value);
-
-      try {
-        const res = await fetch("/api/swap", { method: "POST", body: form });
-        const data = await res.json();
-        currentJobId = data.job_id;
-        pollJob(currentJobId);
-      } catch (err) {
-        $("status-text").textContent = "Upload error: " + err.message;
-        $("btn-run").disabled = false;
-      }
-    };
-
-    function pollJob(jobId) {
-      if (pollTimer) clearInterval(pollTimer);
-      pollTimer = setInterval(async () => {
-        const res = await fetch(`/api/jobs/${jobId}`);
-        const job = await res.json();
-
-        $("progress-bar").style.width = `${job.progress}%`;
-        $("progress-pct").textContent = `${job.progress}%`;
-        $("progress-label").textContent = job.message;
-        $("status-text").textContent = job.message;
-
-        if (job.status === "completed") {
-          clearInterval(pollTimer);
-          $("btn-run").disabled = false;
-          $("empty-state").classList.add("hidden");
-
-          const url = `${job.output_url}?t=${Date.now()}`;
-          if (job.is_video) {
-            $("result-vid").src = url;
-            $("result-vid").classList.remove("hidden");
-          } else {
-            $("result-img").src = url;
-            $("result-img").classList.remove("hidden");
+      function api(path, opts = {}) {
+        opts.headers = Object.assign({ Accept: "application/json" }, CFG.headers || {}, opts.headers || {});
+        return fetch(API + path, opts).then(async (res) => {
+          if (!res.ok) {
+            let msg = res.statusText;
+            try { const j = await res.json(); msg = typeof j.detail === "string" ? j.detail : (j.detail && j.detail[0] && j.detail[0].msg) || j.message || msg; } catch (_) {}
+            const e = new Error(msg); e.status = res.status; throw e;
           }
+          return res;
+        });
+      }
 
-          $("btn-download").href = job.output_url;
-          $("btn-download").classList.remove("hidden");
-          $("btn-cleanup").classList.remove("hidden");
-        } else if (job.status === "failed") {
-          clearInterval(pollTimer);
-          $("btn-run").disabled = false;
-          $("status-text").textContent = "Failed: " + job.message;
+      function toast(msg, kind = "info") {
+        const el = document.createElement("div");
+        const colors = kind === "error" ? "bg-rose-950 border-rose-800 text-rose-200" : kind === "ok" ? "bg-emerald-950 border-emerald-800 text-emerald-200" : "bg-slate-900 border-slate-700 text-slate-200";
+        el.className = `toast max-w-xs px-4 py-2.5 rounded-xl border text-sm shadow-xl ${colors}`;
+        el.textContent = msg;
+        $("toasts").appendChild(el);
+        setTimeout(() => el.remove(), 5000);
+      }
+
+      function setProgress(pct, label) {
+        $("progress-bar").style.width = pct + "%";
+        $("progress-pct").textContent = pct + "%";
+        $("progress-bar").parentElement.setAttribute("aria-valuenow", pct);
+        if (label) { $("progress-label").textContent = label; $("status-text").textContent = label; $("busy-text").textContent = label; }
+      }
+
+      function setBusy(busy) {
+        $("btn-run").disabled = busy || !(sourceFile && targetFile);
+        $("btn-cancel").classList.toggle("hidden", !busy);
+        $("busy-state").classList.toggle("hidden", !busy);
+        if (busy) $("empty-state").classList.add("hidden");
+      }
+
+      function resetResult() {
+        $("btn-download").classList.add("hidden");
+        $("btn-cleanup").classList.add("hidden");
+        for (const id of ["result-img", "result-vid"]) $(id).classList.add("hidden");
+        if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
+      }
+
+      // ---- capabilities
+      api("/capabilities").then((r) => r.json()).then((d) => {
+        limits = d.limits || limits;
+        $("badge-api").textContent = "API online";
+        $("badge-api").className = "px-2.5 py-1 rounded-full bg-emerald-950/80 text-emerald-300 border border-emerald-800";
+        const rb = $("badge-restorer");
+        if (d.restorer_available) {
+          rb.textContent = "Enhancer ready";
+          rb.className = "px-2.5 py-1 rounded-full bg-emerald-950/80 text-emerald-300 border border-emerald-800 hidden sm:inline";
+        } else {
+          rb.textContent = "Enhancer unavailable";
+          $("ctrl-restorer").checked = false; $("ctrl-restorer").disabled = true;
         }
-      }, 1000);
-    }
+        $("limits-hint").textContent = `MP4, MOV, WebM, JPG, PNG · video up to ${limits.max_video_mb} MB / ${limits.max_video_seconds || "∞"}s`;
+      }).catch((e) => {
+        $("badge-api").textContent = e.status === 401 ? "Unauthorized" : "API offline";
+        $("badge-api").className = "px-2.5 py-1 rounded-full bg-rose-950/80 text-rose-300 border border-rose-800";
+        toast(e.status === 401 ? "API key rejected." : "Cannot reach the face swap API.", "error");
+      });
 
-    $("btn-cleanup").onclick = async () => {
-      if (!currentJobId) return;
-      await fetch(`/api/jobs/${currentJobId}`, { method: "DELETE" });
-      $("btn-cleanup").classList.add("hidden");
-      $("status-text").textContent = "Temporary files deleted from server.";
-    };
+      // ---- sliders
+      $("ctrl-color").oninput = (e) => $("val-color").textContent = (+e.target.value).toFixed(2);
+      $("ctrl-jaw").oninput = (e) => $("val-jaw").textContent = (+e.target.value).toFixed(2);
+      $("ctrl-fps").oninput = (e) => $("val-fps").textContent = `${e.target.value} fps`;
+
+      // ---- dropzones
+      function bindDropzone(dropId, inputId, onFile) {
+        const zone = $(dropId), input = $(inputId);
+        zone.onclick = () => input.click();
+        zone.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } };
+        input.onchange = (e) => { if (e.target.files[0]) onFile(e.target.files[0]); input.value = ""; };
+        zone.ondragover = (e) => { e.preventDefault(); zone.classList.add("drop-active"); };
+        zone.ondragleave = () => zone.classList.remove("drop-active");
+        zone.ondrop = (e) => { e.preventDefault(); zone.classList.remove("drop-active"); if (e.dataTransfer.files[0]) onFile(e.dataTransfer.files[0]); };
+      }
+
+      bindDropzone("drop-source", "input-source", (file) => {
+        if (!IMG_EXT.includes(ext(file))) return toast("Source must be an image (JPG, PNG, WebP).", "error");
+        if (file.size > limits.max_image_mb * 1048576) return toast(`Image exceeds ${limits.max_image_mb} MB.`, "error");
+        sourceFile = file;
+        $("source-name").textContent = file.name;
+        $("placeholder-source").classList.add("hidden");
+        $("preview-source").src = URL.createObjectURL(file);
+        $("preview-source").classList.remove("hidden");
+        setBusy(false);
+      });
+
+      bindDropzone("drop-target", "input-target", (file) => {
+        const e = ext(file), isVideo = VID_EXT.includes(e);
+        if (!isVideo && !IMG_EXT.includes(e)) return toast("Unsupported target file type.", "error");
+        const cap = isVideo ? limits.max_video_mb : limits.max_image_mb;
+        if (file.size > cap * 1048576) return toast(`File exceeds ${cap} MB.`, "error");
+        targetFile = file;
+        $("target-name").textContent = file.name;
+        $("placeholder-target").classList.add("hidden");
+        const url = URL.createObjectURL(file);
+        $("fps-control-wrap").classList.toggle("hidden", !isVideo);
+        $("preview-target-img").classList.toggle("hidden", isVideo);
+        $("preview-target-vid").classList.toggle("hidden", !isVideo);
+        (isVideo ? $("preview-target-vid") : $("preview-target-img")).src = url;
+        setBusy(false);
+      });
+
+      // ---- run
+      $("btn-run").onclick = async () => {
+        if (!sourceFile || !targetFile) return;
+        resetResult();
+        setBusy(true);
+        setProgress(3, "Uploading media…");
+
+        const form = new FormData();
+        form.append("source_file", sourceFile);
+        form.append("target_file", targetFile);
+        form.append("color_blend", $("ctrl-color").value);
+        form.append("jaw_taper", $("ctrl-jaw").value);
+        form.append("use_restorer", $("ctrl-restorer").checked);
+        form.append("swap_all_faces", $("ctrl-all-faces").checked);
+        form.append("max_fps", $("ctrl-fps").value);
+
+        try {
+          const job = await (await api("/swap", { method: "POST", body: form })).json();
+          jobId = job.job_id;
+          poll();
+        } catch (err) {
+          setBusy(false); setProgress(0, "Idle");
+          $("empty-state").classList.remove("hidden");
+          toast(err.message, "error");
+        }
+      };
+
+      $("btn-cancel").onclick = async () => {
+        if (!jobId) return;
+        $("btn-cancel").disabled = true;
+        try { await api(`/jobs/${jobId}/cancel`, { method: "POST" }); } catch (e) { toast(e.message, "error"); }
+        $("btn-cancel").disabled = false;
+      };
+
+      function poll() {
+        clearInterval(timer);
+        let failures = 0;
+        timer = setInterval(async () => {
+          try {
+            const job = await (await api(`/jobs/${jobId}`)).json();
+            failures = 0;
+            let label = job.message;
+            if (job.status === "queued" && job.queue_position) label = `Queued — position ${job.queue_position}`;
+            setProgress(job.progress, label);
+
+            if (job.status === "completed") { clearInterval(timer); await showResult(job); }
+            else if (job.status === "failed") { clearInterval(timer); fail(job.message); }
+            else if (job.status === "cancelled") { clearInterval(timer); setBusy(false); setProgress(0, "Cancelled"); $("empty-state").classList.remove("hidden"); }
+          } catch (e) {
+            if (e.status === 404 || ++failures > 5) { clearInterval(timer); fail(e.message); }
+          }
+        }, 1000);
+      }
+
+      function fail(msg) {
+        setBusy(false);
+        $("empty-state").classList.remove("hidden");
+        setProgress(0, "Failed: " + msg);
+        toast(msg, "error");
+      }
+
+      async function showResult(job) {
+        try {
+          // Fetch as blob so API-key / CSRF headers apply and the file can be downloaded directly.
+          const blob = await (await api(`/jobs/${job.job_id}/result`, { headers: { Accept: "*/*" } })).blob();
+          objectUrl = URL.createObjectURL(blob);
+        } catch (e) { return fail(e.message); }
+
+        setBusy(false);
+        setProgress(100, "Done");
+        const el = job.is_video ? $("result-vid") : $("result-img");
+        el.src = objectUrl;
+        el.classList.remove("hidden");
+        const dl = $("btn-download");
+        dl.href = objectUrl;
+        dl.download = `faceswap_${job.job_id}.${job.is_video ? "mp4" : "jpg"}`;
+        dl.classList.remove("hidden");
+        $("btn-cleanup").classList.remove("hidden");
+        toast("Face swap complete.", "ok");
+      }
+
+      $("btn-cleanup").onclick = async () => {
+        if (!jobId) return;
+        try {
+          await api(`/jobs/${jobId}`, { method: "DELETE" });
+          $("btn-cleanup").classList.add("hidden");
+          toast("Files deleted from server.", "ok");
+        } catch (e) { toast(e.message, "error"); }
+      };
+
+      setBusy(false);
+    })();
   </script>
 </body>
 </html>
