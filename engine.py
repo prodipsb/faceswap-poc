@@ -1,0 +1,245 @@
+import os
+import subprocess
+import tempfile
+import shutil
+from pathlib import Path
+from typing import Callable, Optional
+
+import cv2
+import numpy as np
+import insightface
+from insightface.app import FaceAnalysis
+from insightface.utils import face_align
+
+# Cap CPU threads so smartivr-uat UAT workloads remain responsive
+os.environ.setdefault("OMP_NUM_THREADS", "4")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
+
+
+class FaceSwapEngine:
+    def __init__(
+        self,
+        swapper_path: str = "models/inswapper_128.onnx",
+        restorer_path: str = "models/GFPGANv1.4.onnx",
+    ):
+        self.app = FaceAnalysis(name="buffalo_l", providers=["CPUExecutionProvider"])
+        self.app.prepare(ctx_id=-1, det_size=(640, 640))
+
+        self.swapper = insightface.model_zoo.get_model(
+            swapper_path,
+            providers=["CPUExecutionProvider"],
+            download=False,
+            download_zip=False,
+        )
+
+        self.restorer = None
+        if os.path.exists(restorer_path):
+            import onnxruntime as ort
+            sess_opts = ort.SessionOptions()
+            sess_opts.intra_op_num_threads = 4
+            sess_opts.inter_op_num_threads = 1
+            self.restorer = ort.InferenceSession(
+                restorer_path,
+                sess_options=sess_opts,
+                providers=["CPUExecutionProvider"],
+            )
+
+    @staticmethod
+    def _match_lab_region(swapped_crop: np.ndarray, target_crop: np.ndarray, mask: np.ndarray, strength: float) -> np.ndarray:
+        if strength <= 0.0:
+            return swapped_crop
+        valid = mask > 0.25
+        if np.count_nonzero(valid) < 50:
+            return swapped_crop
+
+        s_lab = cv2.cvtColor(swapped_crop, cv2.COLOR_BGR2LAB).astype(np.float32)
+        t_lab = cv2.cvtColor(target_crop, cv2.COLOR_BGR2LAB).astype(np.float32)
+
+        for c in range(3):
+            s_vals = s_lab[:, :, c][valid]
+            t_vals = t_lab[:, :, c][valid]
+            s_mean, s_std = s_vals.mean(), s_vals.std()
+            t_mean, t_std = t_vals.mean(), t_vals.std()
+            if s_std > 1e-5:
+                adjusted = (s_lab[:, :, c] - s_mean) * (t_std / s_std) + t_mean
+                adjusted = np.clip(adjusted, 0, 255)
+                blend_w = strength * np.clip(mask, 0.0, 1.0)
+                s_lab[:, :, c] = (1.0 - blend_w) * s_lab[:, :, c] + blend_w * adjusted
+
+        return cv2.cvtColor(np.clip(s_lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+
+    @staticmethod
+    def _build_soft_mask(h: int, w: int, jaw_taper: float = 0.65) -> np.ndarray:
+        mask = np.zeros((h, w), dtype=np.float32)
+        cv2.ellipse(mask, (int(w * 0.5), int(h * 0.52)), (int(w * 0.36), int(h * 0.40)), 0, 0, 360, 1.0, -1)
+
+        y_grid = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+        bottom_fade = np.ones((h, 1), dtype=np.float32)
+        lower = y_grid > 0.55
+        bottom_fade[lower] = np.clip(1.0 - jaw_taper * ((y_grid[lower] - 0.55) / 0.45), 0.15, 1.0)
+        mask = mask * bottom_fade
+
+        ksize = max(15, (min(h, w) // 6) | 1)
+        mask = cv2.GaussianBlur(mask, (ksize, ksize), sigmaX=ksize / 3.0)
+        return np.clip(mask, 0.0, 1.0)
+
+    def _restore_crop(self, crop_128: np.ndarray) -> np.ndarray:
+        if self.restorer is None:
+            return crop_128
+        in_shape = self.restorer.get_inputs()[0].shape
+        in_h = in_shape[2] if isinstance(in_shape[2], int) else 512
+        in_w = in_shape[3] if isinstance(in_shape[3], int) else 512
+
+        inp = cv2.resize(crop_128, (in_w, in_h), interpolation=cv2.INTER_CUBIC)
+        inp = cv2.cvtColor(inp, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        inp = (inp - 0.5) / 0.5
+        inp = np.transpose(inp, (2, 0, 1))[None, ...].astype(np.float32)
+
+        out = self.restorer.run(None, {self.restorer.get_inputs()[0].name: inp})[0][0]
+        out = np.transpose(out, (1, 2, 0))
+        out = np.clip((out * 0.5 + 0.5) * 255.0, 0, 255).astype(np.uint8)
+        return cv2.resize(cv2.cvtColor(out, cv2.COLOR_RGB2BGR), (128, 128), interpolation=cv2.INTER_LANCZOS4)
+
+    def extract_source_face(self, source_path: str):
+        img = cv2.imread(source_path)
+        if img is None:
+            raise ValueError("Invalid or unreadable source image.")
+        faces = sorted(self.app.get(img), key=lambda x: x.bbox[2] - x.bbox[0], reverse=True)
+        if not faces:
+            raise ValueError("No face detected in source image.")
+        return faces[0]
+
+    def swap_frame(
+        self,
+        frame: np.ndarray,
+        source_face,
+        color_blend: float = 0.55,
+        jaw_taper: float = 0.65,
+        use_restorer: bool = True,
+        swap_all_faces: bool = False,
+    ) -> np.ndarray:
+        target_faces = self.app.get(frame)
+        if not target_faces:
+            return frame
+
+        if not swap_all_faces:
+            target_faces = [sorted(target_faces, key=lambda x: x.bbox[2] - x.bbox[0], reverse=True)[0]]
+
+        h, w = frame.shape[:2]
+        out_img = frame.copy()
+        raw_mask = self._build_soft_mask(128, 128, jaw_taper)
+
+        for t_face in target_faces:
+            M = face_align.estimate_norm(t_face.kps, 128, mode="arcface")
+            swapped_128 = self.swapper.get(out_img, t_face, source_face, paste_back=False)
+            if isinstance(swapped_128, tuple):
+                swapped_128 = swapped_128[0]
+
+            if use_restorer and self.restorer is not None:
+                swapped_128 = self._restore_crop(swapped_128)
+
+            IM = cv2.invertAffineTransform(M)
+            warped_swap = cv2.warpAffine(swapped_128, IM, (w, h), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE)
+            warped_mask = cv2.warpAffine(raw_mask, IM, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+            warped_mask = np.clip(warped_mask, 0.0, 1.0)
+
+            colored_swap = self._match_lab_region(warped_swap, out_img, warped_mask, color_blend)
+            alpha = warped_mask[..., None]
+            out_img = np.clip(alpha * colored_swap.astype(np.float32) + (1.0 - alpha) * out_img.astype(np.float32), 0, 255).astype(np.uint8)
+
+        return out_img
+
+    def process_image(self, source_path: str, target_path: str, output_path: str, **kwargs) -> None:
+        source_face = self.extract_source_face(source_path)
+        target_img = cv2.imread(target_path)
+        if target_img is None:
+            raise ValueError("Invalid or unreadable target image.")
+        result = self.swap_frame(target_img, source_face, **kwargs)
+        cv2.imwrite(output_path, result)
+
+    def process_video(
+        self,
+        source_path: str,
+        target_video_path: str,
+        output_video_path: str,
+        progress_cb: Optional[Callable[[int, str], None]] = None,
+        max_fps: int = 24,
+        **kwargs,
+    ) -> None:
+        source_face = self.extract_source_face(source_path)
+
+        cap = cv2.VideoCapture(target_video_path)
+        if not cap.isOpened():
+            raise ValueError("Could not open target video.")
+
+        orig_fps = cap.get(cv2.CAP_PROP_FPS)
+        if not orig_fps or orig_fps <= 1.0 or orig_fps > 120.0:
+            orig_fps = 24.0
+
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+        step = max(1, int(round(orig_fps / max_fps))) if orig_fps > max_fps else 1
+        out_fps = orig_fps / step
+
+        cmd = [
+            "ffmpeg", "-y",
+            "-f", "rawvideo",
+            "-vcodec", "rawvideo",
+            "-s", f"{width}x{height}",
+            "-pix_fmt", "bgr24",
+            "-r", f"{out_fps:.6f}",
+            "-i", "pipe:0",
+            "-i", target_video_path,
+            "-map", "0:v:0",
+            "-map", "1:a?",
+            "-c:v", "libx264",
+            "-preset", "fast",
+            "-crf", "20",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-shortest",
+            "-threads", "4",
+            output_video_path,
+        ]
+
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+
+        frame_idx = 0
+        try:
+            while True:
+                ret, frame = cap.read()
+                if not ret:
+                    break
+
+                if frame_idx % step == 0:
+                    swapped = self.swap_frame(frame, source_face, **kwargs)
+                    if swapped.shape[1] != width or swapped.shape[0] != height:
+                        swapped = cv2.resize(swapped, (width, height))
+                    proc.stdin.write(swapped.tobytes())
+
+                    if progress_cb and total_frames > 0:
+                        pct = min(98, int(((frame_idx + 1) / total_frames) * 98))
+                        progress_cb(pct, f"Processing frame {frame_idx + 1}/{total_frames}...")
+
+                frame_idx += 1
+        finally:
+            cap.release()
+            if proc.stdin:
+                proc.stdin.close()
+            _, stderr_data = proc.communicate()
+
+        if proc.returncode != 0:
+            raise RuntimeError(f"FFmpeg failed: {stderr_data.decode('utf-8', errors='ignore')[-400:]}")
+
+        if progress_cb:
+            progress_cb(100, "Completed")
+            
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
