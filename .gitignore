@@ -1,0 +1,12 @@
+/models/
+/.venv/
+/venv/
+/myenv/
+
+__pycache__/
+*.py[cod]
+
+.env
+.env.*
+
+/workspace/
