@@ -66,6 +66,8 @@ if origins:
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 engine = FaceSwapEngine()
+if not shutil.which("ffmpeg"):
+    log.warning("ffmpeg not found on PATH: video swaps will fail")
 jobs: Dict[str, Dict[str, Any]] = {}
 job_lock = threading.Lock()
 worker_semaphore = threading.Semaphore(1)  # serialize jobs to protect CPU/RAM
@@ -188,6 +190,25 @@ def health():
     with job_lock:
         active = sum(1 for j in jobs.values() if j["status"] in {"queued", "processing"})
     return {"status": "ok", "active_jobs": active}
+
+
+@app.get("/api/v1/diagnostics", tags=["system"], dependencies=[Depends(require_api_key)])
+def diagnostics():
+    """Checks everything a swap job needs. Open /api/v1/diagnostics in a browser when swaps fail."""
+    import sys
+    ffmpeg = shutil.which("ffmpeg")
+    checks = {
+        "ffmpeg": {"ok": bool(ffmpeg), "detail": ffmpeg or "not found on PATH (videos will fail): sudo apt install ffmpeg"},
+        "swapper_model": {"ok": os.path.exists(engine_swapper_path()), "detail": engine_swapper_path()},
+        "restorer_model": {"ok": engine.restorer is not None, "detail": "optional (GFPGAN)"},
+        "workspace_writable": {"ok": os.access(WORKSPACE, os.W_OK), "detail": str(WORKSPACE.resolve())},
+    }
+    return {"python": sys.version.split()[0], "cwd": os.getcwd(), "checks": checks,
+            "all_ok": all(c["ok"] for k, c in checks.items() if k != "restorer_model")}
+
+
+def engine_swapper_path() -> str:
+    return os.environ.get("FACESWAP_SWAPPER_PATH", "models/inswapper_128.onnx")
 
 
 @app.get("/api/v1/capabilities", tags=["system"], dependencies=[Depends(require_api_key)])
