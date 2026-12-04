@@ -84,8 +84,13 @@
           <input id="ctrl-jaw" type="range" min="0" max="1" step="0.05" value="0.65" class="w-full" />
         </div>
         <div id="fps-control-wrap" class="hidden">
-          <div class="flex justify-between text-xs mb-1"><label for="ctrl-fps" class="text-slate-400">Video FPS cap (speed vs smoothness)</label><span id="val-fps" class="text-slate-200 font-mono">24 fps</span></div>
-          <input id="ctrl-fps" type="range" min="10" max="30" step="2" value="24" class="w-full" />
+          <div class="flex justify-between text-xs mb-1"><label for="ctrl-fps" class="text-slate-400">Video FPS cap (lower = much faster)</label><span id="val-fps" class="text-slate-200 font-mono">12 fps</span></div>
+          <input id="ctrl-fps" type="range" min="6" max="30" step="2" value="12" class="w-full" />
+          <div class="flex justify-between text-xs mt-3 mb-1"><label for="ctrl-height" class="text-slate-400">Max video height</label><span id="val-height" class="text-slate-200 font-mono">720p</span></div>
+          <select id="ctrl-height" class="w-full bg-slate-900 border border-slate-800 rounded-lg text-xs p-2">
+            <option value="480">480p (fastest)</option><option value="720" selected>720p</option><option value="1080">1080p</option><option value="0">Original</option>
+          </select>
+          <p class="text-[11px] text-slate-500 mt-2">Tip: keep "Face enhance" off for videos on small servers; it is the slowest step.</p>
         </div>
         <div class="grid grid-cols-2 gap-3 pt-1">
           <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 cursor-pointer text-xs">
@@ -151,7 +156,7 @@
       const VID_EXT = ["mp4", "mov", "avi", "mkv", "webm"];
       const ext = (f) => (f.name.split(".").pop() || "").toLowerCase();
 
-      let sourceFile = null, targetFile = null, jobId = null, timer = null, objectUrl = null;
+      let sourceFile = null, targetFile = null, jobId = null, timer = null, objectUrl = null, runStart = 0;
       let limits = { max_image_mb: 15, max_video_mb: 200, max_video_seconds: 120 };
 
       function api(path, opts = {}) {
@@ -219,6 +224,7 @@
       // ---- sliders
       $("ctrl-color").oninput = (e) => $("val-color").textContent = (+e.target.value).toFixed(2);
       $("ctrl-jaw").oninput = (e) => $("val-jaw").textContent = (+e.target.value).toFixed(2);
+      $("ctrl-height").onchange = (e) => $("val-height").textContent = e.target.value === "0" ? "original" : e.target.value + "p";
       $("ctrl-fps").oninput = (e) => $("val-fps").textContent = `${e.target.value} fps`;
 
       // ---- dropzones
@@ -253,6 +259,7 @@
         $("placeholder-target").classList.add("hidden");
         const url = URL.createObjectURL(file);
         $("fps-control-wrap").classList.toggle("hidden", !isVideo);
+        if (isVideo && !$("ctrl-restorer").disabled) $("ctrl-restorer").checked = false;
         $("preview-target-img").classList.toggle("hidden", isVideo);
         $("preview-target-vid").classList.toggle("hidden", !isVideo);
         (isVideo ? $("preview-target-vid") : $("preview-target-img")).src = url;
@@ -263,6 +270,7 @@
       $("btn-run").onclick = async () => {
         if (!sourceFile || !targetFile) return;
         resetResult();
+        runStart = Date.now();
         setBusy(true);
         setProgress(3, "Uploading media…");
 
@@ -274,6 +282,7 @@
         form.append("use_restorer", $("ctrl-restorer").checked);
         form.append("swap_all_faces", $("ctrl-all-faces").checked);
         form.append("max_fps", $("ctrl-fps").value);
+        form.append("max_height", $("ctrl-height").value);
 
         try {
           const job = await (await api("/swap", { method: "POST", body: form })).json();
@@ -302,6 +311,11 @@
             failures = 0;
             let label = job.message;
             if (job.status === "queued" && job.queue_position) label = `Queued — position ${job.queue_position}`;
+            if (job.status === "processing" && job.progress > 8) {
+              const el = (Date.now() - (runStart || Date.now())) / 1000;
+              const eta = Math.max(0, Math.round(el * (100 - job.progress) / job.progress));
+              label += ` · ~${eta >= 60 ? Math.round(eta / 60) + " min" : eta + " s"} left`;
+            }
             setProgress(job.progress, label);
 
             if (job.status === "completed") { clearInterval(timer); await showResult(job); }

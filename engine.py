@@ -10,9 +10,11 @@ import insightface
 from insightface.app import FaceAnalysis
 from insightface.utils import face_align
 
-# Cap CPU threads so workloads remain responsive
-os.environ.setdefault("OMP_NUM_THREADS", "4")
-os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
+# Match thread pools to the real core count (oversubscribing a 2-core box makes it slower).
+N_THREADS = int(os.environ.get("FACESWAP_THREADS", os.cpu_count() or 2))
+DET_SIZE = int(os.environ.get("FACESWAP_DET_SIZE", 320))  # per-frame detector size; 640 is ~4x slower
+os.environ.setdefault("OMP_NUM_THREADS", str(N_THREADS))
+os.environ.setdefault("OPENBLAS_NUM_THREADS", str(N_THREADS))
 
 
 class FaceSwapEngine:
@@ -33,7 +35,7 @@ class FaceSwapEngine:
             allowed_modules=["detection"],
             providers=["CPUExecutionProvider"],
         )
-        self.det_app.prepare(ctx_id=-1, det_size=(640, 640))
+        self.det_app.prepare(ctx_id=-1, det_size=(DET_SIZE, DET_SIZE))
 
         self.swapper = insightface.model_zoo.get_model(
             swapper_path,
@@ -46,7 +48,7 @@ class FaceSwapEngine:
         if os.path.exists(restorer_path):
             import onnxruntime as ort
             sess_opts = ort.SessionOptions()
-            sess_opts.intra_op_num_threads = 4
+            sess_opts.intra_op_num_threads = N_THREADS
             sess_opts.inter_op_num_threads = 1
             self.restorer = ort.InferenceSession(
                 restorer_path,
@@ -190,6 +192,7 @@ class FaceSwapEngine:
         max_fps: int = 24,
         should_cancel: Optional[Callable[[], bool]] = None,
         max_seconds: int = 0,
+        max_height: int = 720,
         **kwargs,
     ) -> None:
         source_face = self.extract_source_face(source_path)
@@ -210,6 +213,13 @@ class FaceSwapEngine:
             cap.release()
             raise ValueError(f"Video is too long (limit {max_seconds}s).")
 
+        # Downscale large videos: less data to decode, detect, blend and encode.
+        scale = 1.0
+        if max_height and height > max_height:
+            scale = max_height / height
+            width = int(round(width * scale / 2)) * 2   # even dims for yuv420p
+            height = int(round(max_height / 2)) * 2
+
         step = max(1, int(round(orig_fps / max_fps))) if orig_fps > max_fps else 1
         out_fps = orig_fps / step
 
@@ -226,11 +236,11 @@ class FaceSwapEngine:
             "-map", "1:a?",
             "-c:v", "libx264",
             "-preset", "veryfast",
-            "-crf", "20",
+            "-crf", "23",
             "-pix_fmt", "yuv420p",
             "-c:a", "aac",
             "-shortest",
-            "-threads", "4",
+            "-threads", str(N_THREADS),
             output_video_path,
         ]
 
@@ -254,6 +264,8 @@ class FaceSwapEngine:
                     break
 
                 if frame_idx % step == 0:
+                    if scale != 1.0:
+                        frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA)
                     swapped = self.swap_frame(frame, source_face, **kwargs)
                     if swapped.shape[1] != width or swapped.shape[0] != height:
                         swapped = cv2.resize(swapped, (width, height))

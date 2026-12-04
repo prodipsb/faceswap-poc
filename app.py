@@ -235,7 +235,8 @@ async def create_swap_job(
     jaw_taper: float = Form(0.65, ge=0.0, le=1.0),
     use_restorer: bool = Form(True),
     swap_all_faces: bool = Form(False),
-    max_fps: int = Form(24, ge=5, le=60),
+    max_fps: int = Form(12, ge=5, le=60),
+    max_height: int = Form(720, ge=0, le=2160, description="Downscale videos taller than this (0 = keep original)"),
 ):
     src_ext = Path(source_file.filename or "").suffix.lower()
     tgt_ext = Path(target_file.filename or "").suffix.lower()
@@ -273,6 +274,7 @@ async def create_swap_job(
     }
     if is_video:
         params["max_fps"] = max_fps
+        params["max_height"] = max_height
 
     with job_lock:
         jobs[job_id] = {
