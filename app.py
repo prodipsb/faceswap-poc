@@ -27,6 +27,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
+# Load .env (next to this file) before reading settings; real env vars take precedence.
+_env_file = Path(__file__).with_name(".env")
+if _env_file.exists():
+    for _line in _env_file.read_text().splitlines():
+        _line = _line.strip()
+        if _line and not _line.startswith("#") and "=" in _line:
+            _k, _v = _line.split("=", 1)
+            os.environ.setdefault(_k.strip(), _v.strip().strip("\"'"))
+
 from engine import FaceSwapEngine
 
 log = logging.getLogger("faceswap")
@@ -237,6 +246,8 @@ async def create_swap_job(
     swap_all_faces: bool = Form(False),
     max_fps: int = Form(12, ge=5, le=60),
     max_height: int = Form(720, ge=0, le=2160, description="Downscale videos taller than this (0 = keep original)"),
+    start_sec: float = Form(0.0, ge=0.0, description="Video only: start of the clip range in seconds"),
+    duration_sec: float = Form(0.0, ge=0.0, description="Video only: clip length in seconds (0 = until the end)"),
 ):
     src_ext = Path(source_file.filename or "").suffix.lower()
     tgt_ext = Path(target_file.filename or "").suffix.lower()
@@ -275,6 +286,8 @@ async def create_swap_job(
     if is_video:
         params["max_fps"] = max_fps
         params["max_height"] = max_height
+        params["start_sec"] = start_sec
+        params["duration_sec"] = duration_sec
 
     with job_lock:
         jobs[job_id] = {

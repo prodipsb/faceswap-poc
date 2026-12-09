@@ -193,6 +193,8 @@ class FaceSwapEngine:
         should_cancel: Optional[Callable[[], bool]] = None,
         max_seconds: int = 0,
         max_height: int = 720,
+        start_sec: float = 0.0,
+        duration_sec: float = 0.0,
         **kwargs,
     ) -> None:
         source_face = self.extract_source_face(source_path)
@@ -209,9 +211,22 @@ class FaceSwapEngine:
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
-        if max_seconds and total_frames and total_frames / orig_fps > max_seconds:
+        # Optional clip range: only [start_sec, start_sec + duration_sec] is processed.
+        start_sec = max(0.0, float(start_sec or 0.0))
+        full_sec = total_frames / orig_fps if total_frames else 0.0
+        if full_sec and start_sec >= full_sec:
             cap.release()
-            raise ValueError(f"Video is too long (limit {max_seconds}s).")
+            raise ValueError("Clip start is beyond the end of the video.")
+        clip_sec = float(duration_sec or 0.0)
+        if full_sec:
+            clip_sec = min(clip_sec, full_sec - start_sec) if clip_sec > 0 else full_sec - start_sec
+        if max_seconds and (clip_sec > max_seconds or (clip_sec == 0 and not full_sec)):
+            cap.release()
+            raise ValueError(f"Selected clip is too long (limit {max_seconds}s). Choose a shorter range.")
+        clipped = start_sec > 0 or clip_sec > 0
+        clip_frames = int(clip_sec * orig_fps) if clip_sec > 0 else total_frames
+        if start_sec > 0:
+            cap.set(cv2.CAP_PROP_POS_MSEC, start_sec * 1000.0)
 
         # Downscale large videos: less data to decode, detect, blend and encode.
         scale = 1.0
@@ -231,6 +246,8 @@ class FaceSwapEngine:
             "-pix_fmt", "bgr24",
             "-r", f"{out_fps:.6f}",
             "-i", "pipe:0",
+            *(["-ss", f"{start_sec:.3f}", "-t", f"{clip_sec:.3f}"] if clipped and clip_sec > 0 else
+              (["-ss", f"{start_sec:.3f}"] if start_sec > 0 else [])),
             "-i", target_video_path,
             "-map", "0:v:0",
             "-map", "1:a?",
@@ -259,6 +276,8 @@ class FaceSwapEngine:
                 if should_cancel and should_cancel():
                     cancelled = True
                     break
+                if clip_frames and frame_idx >= clip_frames:
+                    break
                 ret, frame = cap.read()
                 if not ret:
                     break
@@ -271,9 +290,9 @@ class FaceSwapEngine:
                         swapped = cv2.resize(swapped, (width, height))
                     proc.stdin.write(swapped.tobytes())
 
-                    if progress_cb and total_frames > 0:
-                        pct = min(98, int(((frame_idx + 1) / total_frames) * 98))
-                        progress_cb(pct, f"Processing frame {frame_idx + 1}/{total_frames}...")
+                    if progress_cb and clip_frames > 0:
+                        pct = min(98, int(((frame_idx + 1) / clip_frames) * 98))
+                        progress_cb(pct, f"Processing frame {frame_idx + 1}/{clip_frames}...")
 
                 frame_idx += 1
         except BrokenPipeError:

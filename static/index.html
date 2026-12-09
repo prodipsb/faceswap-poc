@@ -83,6 +83,26 @@
           <div class="flex justify-between text-xs mb-1"><label for="ctrl-jaw" class="text-slate-400">Jawline feather</label><span id="val-jaw" class="text-slate-200 font-mono">0.65</span></div>
           <input id="ctrl-jaw" type="range" min="0" max="1" step="0.05" value="0.65" class="w-full" />
         </div>
+        <div id="clip-wrap" class="hidden rounded-xl bg-slate-900/80 border border-slate-800 p-3">
+          <div class="flex justify-between text-xs mb-2">
+            <span class="text-slate-300 font-medium">Clip range <span id="clip-limit" class="text-slate-500"></span></span>
+            <span id="val-clip" class="text-slate-200 font-mono">0:00 – 2:00</span>
+          </div>
+          <div class="grid grid-cols-2 gap-4">
+            <div>
+              <div class="flex justify-between text-xs mb-1"><label for="ctrl-start" class="text-slate-400">Start</label><span id="val-start" class="text-slate-200 font-mono">0:00</span></div>
+              <input id="ctrl-start" type="range" min="0" max="0" step="1" value="0" class="w-full" />
+            </div>
+            <div>
+              <div class="flex justify-between text-xs mb-1"><label for="ctrl-end" class="text-slate-400">End</label><span id="val-end" class="text-slate-200 font-mono">2:00</span></div>
+              <input id="ctrl-end" type="range" min="1" max="120" step="1" value="120" class="w-full" />
+            </div>
+          </div>
+          <div class="relative h-2 mt-3 rounded-full bg-slate-800 overflow-hidden" aria-hidden="true"><div id="clip-bar" class="absolute inset-y-0 bg-gradient-to-r from-indigo-500 to-purple-500 rounded-full" style="left:0;width:100%"></div></div>
+          <p class="text-[11px] text-slate-400 mt-1.5">Selected length: <span id="val-len" class="font-mono text-slate-200">2:00</span></p>
+          <button id="btn-clip-preview" type="button" class="mt-3 w-full py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition">Preview selected range</button>
+          <p id="clip-note" class="text-[11px] text-slate-500 mt-2">Only this part of the video is face-swapped.</p>
+        </div>
         <div id="fps-control-wrap" class="hidden">
           <div class="flex justify-between text-xs mb-1"><label for="ctrl-fps" class="text-slate-400">Video FPS cap (lower = much faster)</label><span id="val-fps" class="text-slate-200 font-mono">12 fps</span></div>
           <input id="ctrl-fps" type="range" min="6" max="30" step="2" value="12" class="w-full" />
@@ -227,6 +247,56 @@
       $("ctrl-height").onchange = (e) => $("val-height").textContent = e.target.value === "0" ? "original" : e.target.value + "p";
       $("ctrl-fps").oninput = (e) => $("val-fps").textContent = `${e.target.value} fps`;
 
+      // ---- clip range (video): pick any window up to the server limit
+      const fmt = (t) => { t = Math.max(0, Math.round(t)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
+      let vidDuration = 0, previewStop = null;
+      const maxClip = () => limits.max_video_seconds || Infinity;
+
+      function updateClip(from) {
+        const cap = Math.min(maxClip(), vidDuration);
+        let st = +$("ctrl-start").value, en = +$("ctrl-end").value;
+        if (from === "start") {
+          if (en <= st) en = Math.min(vidDuration, st + 1);
+          if (en - st > cap) en = st + cap;
+          if (en - st < 1) st = en - 1;
+        } else {
+          if (en <= st) st = Math.max(0, en - 1);
+          if (en - st > cap) st = en - cap;
+        }
+        $("ctrl-start").value = st; $("ctrl-end").value = en;
+        $("val-start").textContent = fmt(st);
+        $("val-end").textContent = fmt(en);
+        $("val-len").textContent = fmt(en - st);
+        $("val-clip").textContent = `${fmt(st)} – ${fmt(en)}`;
+        $("clip-bar").style.left = (st / vidDuration * 100) + "%";
+        $("clip-bar").style.width = ((en - st) / vidDuration * 100) + "%";
+        const v = $("preview-target-vid");
+        if (v.readyState > 0) v.currentTime = from === "end" ? Math.max(st, en - 2) : st;
+      }
+
+      function setupClip(duration) {
+        vidDuration = Math.floor(duration) || 0;
+        const wrap = $("clip-wrap");
+        if (!vidDuration) { wrap.classList.add("hidden"); return; }
+        const cap = Math.min(maxClip(), vidDuration);
+        for (const id of ["ctrl-start", "ctrl-end"]) { $(id).min = id === "ctrl-end" ? 1 : 0; $(id).max = id === "ctrl-end" ? vidDuration : vidDuration - 1; }
+        $("ctrl-start").value = 0;
+        $("ctrl-end").value = cap;
+        $("clip-limit").textContent = Number.isFinite(maxClip()) ? `(max ${fmt(maxClip())} of ${fmt(vidDuration)})` : `(of ${fmt(vidDuration)})`;
+        wrap.classList.remove("hidden");
+        updateClip("end");
+      }
+
+      $("ctrl-start").oninput = () => updateClip("start");
+      $("ctrl-end").oninput = () => updateClip("end");
+      $("btn-clip-preview").onclick = () => {
+        const v = $("preview-target-vid"), s = +$("ctrl-start").value, l = +$("ctrl-end").value - s;
+        v.currentTime = s;
+        v.play();
+        clearInterval(previewStop);
+        previewStop = setInterval(() => { if (v.currentTime >= s + l || v.paused) { v.pause(); clearInterval(previewStop); } }, 200);
+      };
+
       // ---- dropzones
       function bindDropzone(dropId, inputId, onFile) {
         const zone = $(dropId), input = $(inputId);
@@ -262,7 +332,14 @@
         if (isVideo && !$("ctrl-restorer").disabled) $("ctrl-restorer").checked = false;
         $("preview-target-img").classList.toggle("hidden", isVideo);
         $("preview-target-vid").classList.toggle("hidden", !isVideo);
-        (isVideo ? $("preview-target-vid") : $("preview-target-img")).src = url;
+        $("clip-wrap").classList.add("hidden");
+        if (isVideo) {
+          const v = $("preview-target-vid");
+          v.onloadedmetadata = () => setupClip(v.duration);
+          v.src = url;
+        } else {
+          $("preview-target-img").src = url;
+        }
         setBusy(false);
       });
 
@@ -283,6 +360,10 @@
         form.append("swap_all_faces", $("ctrl-all-faces").checked);
         form.append("max_fps", $("ctrl-fps").value);
         form.append("max_height", $("ctrl-height").value);
+        if (!$("clip-wrap").classList.contains("hidden")) {
+          form.append("start_sec", $("ctrl-start").value);
+          form.append("duration_sec", +$("ctrl-end").value - +$("ctrl-start").value);
+        }
 
         try {
           const job = await (await api("/swap", { method: "POST", body: form })).json();
